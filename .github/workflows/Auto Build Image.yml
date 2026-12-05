@@ -11,13 +11,11 @@ env:
   GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/singbox
 
 jobs:
-  # Job 1: 准备阶段
+  # Job 1: 准备阶段（仅检查版本，不提前写回标签文件）
   prepare:
     runs-on: ubuntu-latest
-    # --- 必须添加以下权限 ---
     permissions:
-      contents: write  # 允许脚本执行 git push
-    # -----------------------
+      contents: read
     outputs:
       should_build_stable: ${{ steps.check-version.outputs.should_build_stable }}
       should_build_pre: ${{ steps.check-version.outputs.should_build_pre }}
@@ -26,12 +24,8 @@ jobs:
     steps:
       - name: Checkout a repo
         uses: actions/checkout@v7
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # 建议获取完整的历史记录，有助于 git 操作，不过对于简单的 push 非必须
-          # fetch-depth: 0
 
-      - name: 检查并更新版本标签文件
+      - name: 检查上游版本
         id: check-version
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -247,3 +241,59 @@ jobs:
         if: always()
         run: |
           docker buildx imagetools inspect ${{ env.GHCR_IMAGE }}:dev
+
+  # Job 4: 镜像合并推送成功后，再写回版本标签文件
+  update-tags:
+    runs-on: ubuntu-latest
+    needs: [prepare, merge-stable, merge-pre]
+    if: always() && (needs.merge-stable.result == 'success' || needs.merge-pre.result == 'success')
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 更新并推送版本标签文件
+        env:
+          STABLE_RESULT: ${{ needs.merge-stable.result }}
+          PRE_RESULT: ${{ needs.merge-pre.result }}
+          STABLE_VERSION: ${{ needs.prepare.outputs.stable_version }}
+          PRE_VERSION: ${{ needs.prepare.outputs.pre_version }}
+        run: |
+          set -euo pipefail
+
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+
+          COMMIT_MSG=""
+          if [ "${STABLE_RESULT}" = "success" ] && [ -n "${STABLE_VERSION}" ]; then
+            echo "${STABLE_VERSION}" > ReleaseTag
+            COMMIT_MSG="${COMMIT_MSG}Update stable to ${STABLE_VERSION}. "
+          fi
+
+          if [ "${PRE_RESULT}" = "success" ] && [ -n "${PRE_VERSION}" ]; then
+            echo "${PRE_VERSION}" > PreReleaseTag
+            COMMIT_MSG="${COMMIT_MSG}Update pre-release to ${PRE_VERSION}."
+          fi
+
+          git add ReleaseTag PreReleaseTag
+          if git diff --cached --quiet; then
+            echo "版本标签文件无变化，跳过提交。"
+            exit 0
+          fi
+
+          git commit -m "${COMMIT_MSG% }"
+
+          for i in 1 2 3; do
+            if git pull --rebase && git push; then
+              echo "推送成功"
+              exit 0
+            fi
+            echo "推送失败，重试 (${i}/3)..."
+            sleep 2
+          done
+
+          echo "多次重试后推送仍失败" >&2
+          exit 1
