@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM mirror.gcr.io/library/golang:1.25 AS builder
+FROM --platform=$BUILDPLATFORM mirror.gcr.io/library/golang:latest AS builder
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG TARGETARCH
@@ -13,7 +13,8 @@ RUN git clone --depth 1 --branch ${VERSION} https://github.com/sagernet/sing-box
 
 ENV CGO_ENABLED=0 \
     GOOS=linux \
-    GOARCH=$TARGETARCH
+    GOARCH=$TARGETARCH \
+    GOTOOLCHAIN=auto
 
 # 根据 TARGETVARIANT 自动判断并设置 GOAMD64
 # 1. 如果是 amd64 且 variant=v3 -> GOAMD64=v3
